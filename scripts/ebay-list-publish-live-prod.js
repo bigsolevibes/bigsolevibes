@@ -181,6 +181,67 @@ function deriveShoeSize(sizeText) {
   return m ? m[1] : null
 }
 
+// ─── Clothing support (added 2026-12-10) ─────────────────────────────────────
+// The sheet started getting clothing (polos, sweaters, quarter-zips). Shoe
+// categories want "US Shoe Size"; clothing categories want "Size" (letter
+// size), "Size Type" and their own Department list (which, unlike shoes,
+// does include "Women"). A row is clothing when its Size field is a letter
+// size and nothing in Size/Title/Category says shoe/boot.
+const SHOE_WORDS = /\b(shoe|shoes|sneaker|sneakers|boot|boots|loafer|loafers|oxford|oxfords|sandal|sandals|slipper|slippers|trainer|trainers|clog|clogs|mule|mules|derby|brogue|chukka)\b/i
+const LETTER_SIZE = /(?<![\w'’])(XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)(?![\w'’])/i // lookarounds so the "s" in "Men's" isn't read as size S
+const CLOTHING_DEFAULT_PACKAGE_WEIGHT_LB = 1
+const CLOTHING_PACKAGE_DIMENSIONS_IN     = { length: 12, width: 10, height: 2 } // poly mailer
+
+function detectItemKind(row) {
+  const shoeText = `${row['Size'] || ''} ${row['eBay Title'] || ''} ${row['Category'] || ''}`
+  if (SHOE_WORDS.test(shoeText)) return 'shoes'
+  if (LETTER_SIZE.test(row['Size'] || '')) return 'clothing'
+  return 'shoes'
+}
+
+function deriveClothingDepartment(text) {
+  if (!text) return null
+  if (/women/i.test(text)) return 'Women'
+  if (/\bmen\b|\bmen's\b/i.test(text)) return 'Men'
+  if (/unisex/i.test(text)) return 'Unisex Adults'
+  return null
+}
+
+function deriveClothingSize(sizeText) {
+  const m = (sizeText || '').match(LETTER_SIZE)
+  return m ? m[1].toUpperCase() : null
+}
+
+const _aspectCache = {}
+async function getCategoryAspects(token, categoryId) {
+  if (_aspectCache[categoryId]) return _aspectCache[categoryId]
+  const res = await ebayFetch(token, 'GET', `/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category?category_id=${categoryId}`)
+  _aspectCache[categoryId] = (res.ok && res.data?.aspects) || []
+  return _aspectCache[categoryId]
+}
+
+// Snap the aspects we set to the category's own value list (case-insensitive),
+// then fill any aspect the category marks REQUIRED that we haven't set, by
+// matching against the listing text (same approach as Upper Material/Style).
+async function fillRequiredAspects(token, categoryId, aspects, text) {
+  const all = await getCategoryAspects(token, categoryId)
+  for (const a of all) {
+    const name = a.localizedAspectName
+    const values = a.aspectValues?.map(v => v.localizedValue) || []
+    const selectionOnly = a.aspectConstraint?.aspectMode === 'SELECTION_ONLY'
+    if (aspects[name] && selectionOnly && values.length) {
+      const want = aspects[name][0]
+      const hit = values.find(v => v.toLowerCase() === String(want).toLowerCase())
+      if (hit) aspects[name] = [hit]
+      else log(`  WARNING: ${name}="${want}" isn't in category ${categoryId}'s list (${values.slice(0, 15).join(', ')}...)`)
+    }
+    if (!aspects[name] && a.aspectConstraint?.aspectRequired) {
+      const v = await resolveAspectValue(token, categoryId, name, text)
+      if (v) aspects[name] = [v]
+    }
+  }
+}
+
 // "Upper Material" is a required SELECTION_ONLY aspect for several shoe
 // categories (e.g. 24087 Casual Shoes) -- discovered live via publishOffer's
 // "item specific Upper Material is missing" error, same pattern as
@@ -189,8 +250,7 @@ function deriveShoeSize(sizeText) {
 // this looks them up live via the Taxonomy API's get_item_aspects_for_category
 // and matches against our title+description text instead of hardcoding a guess.
 async function resolveAspectValue(token, categoryId, aspectName, text) {
-  const res = await ebayFetch(token, 'GET', `/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category?category_id=${categoryId}`)
-  const aspect = res.ok && res.data?.aspects?.find(a => a.localizedAspectName === aspectName)
+  const aspect = (await getCategoryAspects(token, categoryId)).find(a => a.localizedAspectName === aspectName)
   const values = aspect?.aspectValues?.map(v => v.localizedValue) || []
   const lowerText = text.toLowerCase()
 
@@ -339,19 +399,32 @@ async function publishRow(token, row, rowIndex) {
   // since ebay-lister.js's prompt asks for it there. Shoe SIZE stays
   // Size-field-only though -- a title can contain other numbers first
   // (e.g. 'Metcon 9' is the model number, not the shoe size) and would misparse.
-  const department = deriveDepartment(`${row['Size']} ${row['eBay Title']}`)
-  if (department) aspects.Department = [department]
-  const shoeSize = deriveShoeSize(row['Size'])
-  if (shoeSize) aspects['US Shoe Size'] = [shoeSize]
-  if (!department || !shoeSize) {
-    log(`  WARNING: couldn't fully parse Department/US Shoe Size from Size="${row['Size']}" (got department=${department}, shoeSize=${shoeSize}) — listing may fail item-specifics validation`)
-  }
-
+  const kind = detectItemKind(row)
+  log(`  Item kind: ${kind}`)
   const aspectText = `${row['eBay Title']} ${row['Description']}`
-  const upperMaterial = await resolveAspectValue(token, categoryId, 'Upper Material', aspectText)
-  if (upperMaterial) aspects['Upper Material'] = [upperMaterial]
-  const style = await resolveAspectValue(token, categoryId, 'Style', aspectText)
-  if (style) aspects.Style = [style]
+  if (kind === 'clothing') {
+    const department = deriveClothingDepartment(`${row['Size']} ${row['eBay Title']}`)
+    if (department) aspects.Department = [department]
+    const letterSize = deriveClothingSize(row['Size'])
+    if (letterSize) aspects.Size = [letterSize]
+    aspects['Size Type'] = ['Regular']
+    if (!department || !letterSize) {
+      log(`  WARNING: couldn't fully parse Department/Size from Size="${row['Size']}" (got department=${department}, size=${letterSize})`)
+    }
+  } else {
+    const department = deriveDepartment(`${row['Size']} ${row['eBay Title']}`)
+    if (department) aspects.Department = [department]
+    const shoeSize = deriveShoeSize(row['Size'])
+    if (shoeSize) aspects['US Shoe Size'] = [shoeSize]
+    if (!department || !shoeSize) {
+      log(`  WARNING: couldn't fully parse Department/US Shoe Size from Size="${row['Size']}" (got department=${department}, shoeSize=${shoeSize}) — listing may fail item-specifics validation`)
+    }
+    const upperMaterial = await resolveAspectValue(token, categoryId, 'Upper Material', aspectText)
+    if (upperMaterial) aspects['Upper Material'] = [upperMaterial]
+    const style = await resolveAspectValue(token, categoryId, 'Style', aspectText)
+    if (style) aspects.Style = [style]
+  }
+  await fillRequiredAspects(token, categoryId, aspects, aspectText)
 
   const inventoryItem = {
     condition,
@@ -365,8 +438,8 @@ async function publishRow(token, row, rowIndex) {
       shipToLocationAvailability: { quantity: 1 },
     },
     packageWeightAndSize: {
-      dimensions: { ...PACKAGE_DIMENSIONS_IN, unit: 'INCH' },
-      weight: { value: parseFloat(row['Package Weight (lb)']) || DEFAULT_PACKAGE_WEIGHT_LB, unit: 'POUND' },
+      dimensions: { ...(kind === 'clothing' ? CLOTHING_PACKAGE_DIMENSIONS_IN : PACKAGE_DIMENSIONS_IN), unit: 'INCH' },
+      weight: { value: parseFloat(row['Package Weight (lb)']) || (kind === 'clothing' ? CLOTHING_DEFAULT_PACKAGE_WEIGHT_LB : DEFAULT_PACKAGE_WEIGHT_LB), unit: 'POUND' },
     },
   }
 
