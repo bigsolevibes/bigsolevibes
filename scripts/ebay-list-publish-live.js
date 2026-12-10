@@ -29,6 +29,13 @@ const TEMP_DIR    = path.join(os.homedir(), 'tmp', 'bsv-resale-publish')
 const MAX_IMAGE_DIMENSION = 1600
 const JPEG_QUALITY        = 85
 
+// Default shipping package (Dec 2026): sneakers in a shoe bag in a 12x9x6 mailer
+// weigh ~1.8 lb, so list at 2 lb. Without this eBay labels default to 1 oz,
+// which underpays postage and invites a USPS adjustment. Heavier items (boots):
+// add a "Package Weight (lb)" column value on that row to override.
+const DEFAULT_PACKAGE_WEIGHT_LB = 2
+const PACKAGE_DIMENSIONS_IN     = { length: 12, width: 9, height: 6 }
+
 const args = process.argv.slice(2)
 function getArg(flag) { const i = args.indexOf(flag); return i !== -1 ? args[i + 1] : null }
 const env    = getArg('--env') || 'sandbox'
@@ -275,6 +282,10 @@ async function publishRow(token, row, rowIndex) {
     },
     availability: {
       shipToLocationAvailability: { quantity: 1 },
+    },
+    packageWeightAndSize: {
+      dimensions: { ...PACKAGE_DIMENSIONS_IN, unit: 'INCH' },
+      weight: { value: parseFloat(row['Package Weight (lb)']) || DEFAULT_PACKAGE_WEIGHT_LB, unit: 'POUND' },
     },
   }
 
