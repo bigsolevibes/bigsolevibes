@@ -45,16 +45,30 @@ const TOKEN_FILE = path.join(__dirname, '..', 'config', 'ebay-token.json')
 // calls ebay-lister.js's phase 2 needs (createOrReplaceInventoryItem,
 // createOffer, publishOffer). Add more scopes here later if a specific call
 // comes back with an insufficient-permissions error naming one.
-const SCOPES = [
+const BASE_SCOPES = [
   'https://api.ebay.com/oauth/api_scope',
   'https://api.ebay.com/oauth/api_scope/sell.inventory',
   // Account API (opt-in, fulfillment/payment/return policies, inventory
   // location) needs this separate scope — added 2026-09-02 when
   // ebay-account-setup.js hit 403 Insufficient permissions with only
-  // sell.inventory granted. Re-run the authorize flow after this change;
-  // the old token doesn't cover the new scope.
+  // sell.inventory granted.
   'https://api.ebay.com/oauth/api_scope/sell.account',
-].join(' ')
+]
+
+// Added 2026-12-11 for ebay-sync-orders.js: read orders (Fulfillment API)
+// and real fees / label costs (Finances API).
+const ORDER_SCOPES = [
+  'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.finances',
+]
+
+// The authorize URL asks for everything. Refreshes ask only for what the
+// stored token was actually granted (entry.granted_scope, saved at code
+// exchange). A refresh that asks for a scope the user never granted fails,
+// so tokens from before 2026-12-11 (no granted_scope) keep refreshing with
+// BASE_SCOPES and the publish scripts keep working until the re-auth.
+const SCOPES = [...BASE_SCOPES, ...ORDER_SCOPES].join(' ')
+const LEGACY_SCOPES = BASE_SCOPES.join(' ')
 
 const ENDPOINTS = {
   sandbox: {
@@ -148,7 +162,7 @@ async function exchangeCode(code) {
   return data
 }
 
-async function refreshAccessToken(refresh_token, envName = env) {
+async function refreshAccessToken(refresh_token, envName = env, scope = LEGACY_SCOPES) {
   const res = await fetch(ENDPOINTS[envName].token, {
     method:  'POST',
     headers: {
@@ -158,7 +172,7 @@ async function refreshAccessToken(refresh_token, envName = env) {
     body: new URLSearchParams({
       grant_type:    'refresh_token',
       refresh_token,
-      scope:         SCOPES,
+      scope,
     }).toString(),
   })
   const data = await res.json()
@@ -194,9 +208,9 @@ async function getValidAccessToken(envName = 'sandbox') {
   // Temporarily point module-level `env` at the right environment for the
   // refresh call's endpoint/credential lookup — getValidAccessToken() can be
   // called for either env regardless of which --env this process started with.
-  const refreshed = await refreshAccessToken(entry.refresh_token, envName)
+  const refreshed = await refreshAccessToken(entry.refresh_token, envName, entry.granted_scope || LEGACY_SCOPES)
   // eBay does not rotate refresh_token on refresh — keep the original.
-  saveTokenForEnv(envName, { ...refreshed, refresh_token: refreshed.refresh_token || entry.refresh_token })
+  saveTokenForEnv(envName, { ...refreshed, refresh_token: refreshed.refresh_token || entry.refresh_token, granted_scope: entry.granted_scope })
   return refreshed.access_token
 }
 
@@ -210,8 +224,8 @@ async function main() {
       console.error(`✗ No stored refresh_token for env "${env}" — run the authorize flow first`)
       process.exit(1)
     }
-    const data = await refreshAccessToken(entry.refresh_token)
-    saveTokenForEnv(env, { ...data, refresh_token: data.refresh_token || entry.refresh_token })
+    const data = await refreshAccessToken(entry.refresh_token, env, entry.granted_scope || LEGACY_SCOPES)
+    saveTokenForEnv(env, { ...data, refresh_token: data.refresh_token || entry.refresh_token, granted_scope: entry.granted_scope })
     console.log(`✓ Refreshed ${env} access token — expires in ${data.expires_in}s`)
     return
   }
@@ -222,7 +236,7 @@ async function main() {
       process.exit(1)
     }
     const data = await exchangeCode(codeArg)
-    saveTokenForEnv(env, data)
+    saveTokenForEnv(env, { ...data, granted_scope: SCOPES })
     console.log(`✓ eBay ${env} token saved to config/ebay-token.json`)
     console.log(`  access_token expires in ${data.expires_in}s, refresh_token expires in ${data.refresh_token_expires_in}s`)
     return
@@ -257,4 +271,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { getValidAccessToken }
+module.exports = { getValidAccessToken, SCOPES }
