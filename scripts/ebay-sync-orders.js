@@ -193,6 +193,7 @@ async function main() {
 
       log(`- Row ${i + 2} ${row['Item']} [${kind}] ← ${label} · ${o.creationDate?.slice(0, 10)} · fulfillment ${o.orderFulfillmentStatus}`)
       log(`    sale ${money(salePrice)} · cost ${money(cost)} · fees ${money(fees)} · label ${money(ship)} · packaging ${money(packaging)} → profit ${profit === null ? '?' : money(profit)}`)
+      log(`    eBay says: fees ${money(m.fees)} · label ${money(m.label)} (${m.labelCount} label txn, ${m.labelCredits} credit) · ${m.txnCount} finance txn(s)`)
       if (notes.length) log(`    note: ${notes.join('; ')}`)
 
       if (!Object.keys(updates).length) { log('    sheet already up to date'); continue }
