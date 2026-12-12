@@ -3,6 +3,7 @@ const fs   = require('fs')
 const path = require('path')
 const { getValidAccessToken } = require('./ebay-auth')
 const { connect, readAllRows, updateRowFields } = require('./resale-sheets-client')
+const { sendIMessage } = require('./imessage')
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ebay-sync-orders.js — detect eBay sales and fill in the resale sheet.
@@ -30,6 +31,14 @@ const { connect, readAllRows, updateRowFields } = require('./resale-sheets-clien
 //   node scripts/ebay-sync-orders.js               — report + write to sheet
 //   ebay-sync-orders-live.js                       — write mode, for run_diagnostic
 // Options: --days 30 (lookback, default 30)
+//          --notify  text Big D (iMessage, scripts/imessage.js) about each order
+//                    not seen before; recipient in config/resale-alerts.json.
+//                    First run with no seen-file records existing orders silently.
+// Scheduled: config/com.bsv.resale-sale-alerts.plist runs
+//   `node scripts/ebay-sync-orders.js --notify` every 3 hours (write mode).
+// Unattended safety: when a voided label's refund hasn't posted yet, the
+// label total is wrong, so Shipping Label and Actual Profit are left blank
+// (a later run fills them once eBay credits the void).
 // Built 2026-12-11.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -38,6 +47,7 @@ const FORCE_WRITE = process.env.BSV_SYNC_ORDERS_WRITE === '1'
 const DRY_RUN  = args.includes('--dry-run') && !FORCE_WRITE
 const daysIdx  = args.indexOf('--days')
 const DAYS     = daysIdx !== -1 ? Number(args[daysIdx + 1]) : 30
+const NOTIFY   = args.includes('--notify') // text Big D about orders not seen before (launchd run)
 
 const API   = 'https://api.ebay.com'
 const APIZ  = 'https://apiz.ebay.com' // Finances API lives on apiz
@@ -45,6 +55,11 @@ const PACKAGING = { shoes: 2.75, clothing: null } // clothing: no poly mailers c
 
 const ROOT     = path.join(__dirname, '..')
 const LOG_FILE = path.join(ROOT, 'logs', 'ebay-sync-orders.log')
+const SEEN_FILE   = path.join(ROOT, 'logs', 'ebay-sync-orders-seen.json')   // orderIds already texted about
+const ALERTS_FILE = path.join(ROOT, 'config', 'resale-alerts.json')       // { "to": "+1..." } — gitignored
+
+function loadJSON(f, dflt) { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return dflt } }
+function alertTo() { return process.env.RESALE_ALERT_TO || loadJSON(ALERTS_FILE, {}).to || null }
 
 function log(msg) {
   console.log(msg)
@@ -151,6 +166,12 @@ async function main() {
   const orders = await getOrders(token)
   log(`Found ${orders.length} order(s).`)
 
+  let seen = loadJSON(SEEN_FILE, null)
+  const firstRun = seen === null
+  if (firstRun) seen = {}
+  if (NOTIFY && firstRun) log('No seen-file yet: recording current orders without texting.')
+  const saveSeen = () => { if (NOTIFY && !DRY_RUN) fs.writeFileSync(SEEN_FILE, JSON.stringify(seen, null, 2)) }
+
   for (const o of orders) {
     const cancelled = o.cancelStatus?.cancelState && o.cancelStatus.cancelState !== 'NONE_REQUESTED'
     if (cancelled) { log(`- ${o.orderId}: cancel state ${o.cancelStatus.cancelState} — skipped`); continue }
@@ -186,9 +207,10 @@ async function main() {
       const fill = (col, val) => { if (!row[col] && val !== null && val !== undefined) updates[col] = money(val) }
       fill('Sale Price', salePrice)
       fill('eBay Fees', m.fees)
-      fill('Shipping Label', m.label)
+      const voidPending = m.labelCount > 1 && m.labelCredits < m.labelCount - 1
+      if (!voidPending) fill('Shipping Label', m.label)
       fill('Packaging', packaging)
-      fill('Actual Profit', profit)
+      if (!voidPending || num(row['Shipping Label']) !== null) fill('Actual Profit', profit)
       for (const c of missingCols) delete updates[c]
 
       log(`- Row ${i + 2} ${row['Item']} [${kind}] ← ${label} · ${o.creationDate?.slice(0, 10)} · fulfillment ${o.orderFulfillmentStatus}`)
@@ -196,11 +218,29 @@ async function main() {
       log(`    eBay says: fees ${money(m.fees)} · label ${money(m.label)} (${m.labelCount} label txn, ${m.labelCredits} credit) · ${m.txnCount} finance txn(s)`)
       if (notes.length) log(`    note: ${notes.join('; ')}`)
 
+      if (NOTIFY && !seen[o.orderId]) {
+        if (!firstRun) {
+          const shipBy = li.lineItemFulfillmentInstructions?.shipByDate?.slice(0, 10)
+          const est = profit !== null ? `Profit ~$${money(profit)}` : (cost !== null && salePrice !== null ? `Before fees/label: ~$${money(salePrice - cost)}` : '')
+          const text = [`👟 SOLD on eBay: ${row['Item']} for $${money(salePrice)}.`, est, shipBy ? `Ship by ${shipBy}.` : '', 'Sheet updated.']
+            .filter(Boolean).join(' ')
+          const to = alertTo()
+          if (!to) log('    WARNING: no alert recipient (config/resale-alerts.json) — not texting')
+          else if (DRY_RUN) log(`    would text ${to}: ${text}`)
+          else {
+            try { await sendIMessage(to, text); log(`    texted: ${text}`) }
+            catch (e) { log(`    WARNING: text failed: ${e.message}`) }
+          }
+        }
+        seen[o.orderId] = new Date().toISOString()
+      }
+
       if (!Object.keys(updates).length) { log('    sheet already up to date'); continue }
       log(`    ${DRY_RUN ? 'would write' : 'writing'}: ${JSON.stringify(updates)}`)
       if (!DRY_RUN) await updateRowFields(sheetCtx, i, updates)
     }
   }
+  saveSeen()
   log('Done.')
 }
 
