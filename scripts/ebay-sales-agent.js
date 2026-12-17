@@ -23,6 +23,8 @@ const ROOT        = path.join(__dirname, '..')
 const LOG_FILE    = path.join(ROOT, 'logs', 'ebay-sales-agent.log')
 const REPORT_FILE = path.join(ROOT, 'logs', 'ebay-sales-agent-report.json')
 const ALERTS_FILE = path.join(ROOT, 'config', 'resale-alerts.json')
+const PRICE_FILE  = path.join(ROOT, 'logs', 'ebay-sales-agent-prices.json')  // { listingId: { price, changedAt } }
+const COOLDOWN_DAYS = 14   // after a price change, give it this long before suggesting another
 const NOTIFY      = process.argv.includes("--notify")
 const SELLER      = 'bigsolevibes'
 
@@ -120,6 +122,12 @@ function compQuery(row) {
 function compMatches(t, row, size, kind, key) {
   const title = ` ${t.toLowerCase().replace(/[^a-z0-9.]+/g, ' ')} `
   if (key && !t.toLowerCase().includes(key)) return false
+  // Model variants price very differently (e.g. Samba Classic vs Samba OG): match them exactly.
+  const ourTitle = ` ${String(row['eBay Title'] || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `
+  for (const v of ['og', 'classic', 'xlg', 'adv', 'easyon', 'flyease']) {
+    const re = new RegExp(` ${v} `)
+    if (re.test(ourTitle) !== re.test(title)) return false
+  }
   const ours = `${row['Size']} ${row['eBay Title']}`.toLowerCase()
   if (/\b(kids?|youth|gs|toddler|boys|girls|infant|ps|td)\b/.test(title)) return false
   if (!/women/.test(ours) && /\bwomen|\bwmns|\bwomens/.test(title)) return false
@@ -152,6 +160,7 @@ function decide(x) {
   const target = over ? Math.max(to99(x.comp.median), to99(be)) : null
   if (over && target < x.price - 0.5) return { action: 'OVERPRICED', price: target, why: `similar used listings are asking around $${x.comp.median.toFixed(0)} with shipping; we're at $${x.price}` }
   if (x.days < FRESH_DAYS) return { action: 'HOLD', why: `only up ${x.days} days` }
+  if (x.sinceChange !== null && x.sinceChange < COOLDOWN_DAYS) return { action: 'HOLD', why: `repriced ${x.sinceChange} days ago — give the new price time` }
   if (x.days >= STALE_DAYS && x.watchers > 0 && x.offerEligible !== false) {
     const p = Math.max(to99(x.price * (1 - OFFER_DISCOUNT)), upTo99(floor))
     if (p < x.price - 0.5) return { action: 'OFFER', price: p, why: `${x.watchers} watching, up ${x.days} days, no sale — send the watchers an offer` }
@@ -173,6 +182,7 @@ async function main() {
   const active = await activeListings(userTok)
   const eligible = await offerEligible(userTok)
   const results = []
+  let prices = {}; try { prices = JSON.parse(fs.readFileSync(PRICE_FILE, 'utf8')) } catch {}
   for (const row of rows) {
     const id = listingId(row['eBay Listing URL'])
     const live = active[id]
@@ -187,11 +197,15 @@ async function main() {
       offerEligible: eligible ? eligible.has(id) : null,
       comp: await comps(appTok, row, id, kind).catch(e => ({ q: '', n: 0, median: null, error: e.message })),
     }
+    const rec0 = prices[id]
+    if (!rec0 || rec0.price !== x.price) prices[id] = { price: x.price, changedAt: rec0 ? new Date().toISOString() : (live.start || new Date().toISOString()) }
+    x.sinceChange = Math.floor((Date.now() - Date.parse(prices[id].changedAt)) / 86400000)
     x.rec = decide(x)
     results.push(x)
     if (process.argv.includes('--debug')) (x.comp.sample || []).forEach(l => log('      comp ' + l))
     log(`  ${x.item}: $${x.price} | ${x.days}d | ${x.watchers} watching | comps ${x.comp.n} (median ${x.comp.median?.toFixed(2) ?? '-'}, q="${x.comp.q}" key ${x.comp.key} size ${x.comp.size}) | BE $${x.breakEven.toFixed(2)} → ${x.rec.action}${x.rec.price ? ' $' + x.rec.price : ''} — ${x.rec.why}`)
   }
+  fs.writeFileSync(PRICE_FILE, JSON.stringify(prices, null, 2))
   fs.writeFileSync(REPORT_FILE, JSON.stringify({ at: new Date().toISOString(), results }, null, 2))
 
   const act = results.filter(r => !['HOLD'].includes(r.rec.action))
