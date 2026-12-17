@@ -193,7 +193,9 @@ const CLOTHING_DEFAULT_PACKAGE_WEIGHT_LB = 1
 const CLOTHING_PACKAGE_DIMENSIONS_IN     = { length: 12, width: 10, height: 2 } // poly mailer
 
 function detectItemKind(row) {
-  const shoeText = `${row['Size'] || ''} ${row['eBay Title'] || ''} ${row['Category'] || ''}`
+  // Strip eBay's top-level "Clothing, Shoes & Accessories" so its "Shoes" doesn't make every clothing row look like shoes
+  const category = (row['Category'] || '').replace(/Clothing,\s*Shoes\s*&\s*Accessories/gi, '')
+  const shoeText = `${row['Size'] || ''} ${row['eBay Title'] || ''} ${category}`
   if (SHOE_WORDS.test(shoeText)) return 'shoes'
   if (LETTER_SIZE.test(row['Size'] || '')) return 'clothing'
   return 'shoes'
