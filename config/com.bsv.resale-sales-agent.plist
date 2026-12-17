@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.bsv.resale-sales-agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Users/davidgeer/claude/bigsolevibes-web/scripts/ebay-sales-agent.js</string>
+    <string>--notify</string>
+    <string>--debug</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/davidgeer/claude/bigsolevibes-web</string>
+  <!-- Mondays and Thursdays, 10:17am local. If the Mac was asleep, launchd runs it on wake. -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>17</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>17</integer></dict>
+  </array>
+  <key>StandardOutPath</key>
+  <string>/Users/davidgeer/claude/bigsolevibes-web/logs/resale-sales-agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/davidgeer/claude/bigsolevibes-web/logs/resale-sales-agent-error.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>
