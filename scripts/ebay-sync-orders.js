@@ -51,7 +51,7 @@ const NOTIFY   = args.includes('--notify') // text Big D about orders not seen b
 
 const API   = 'https://api.ebay.com'
 const APIZ  = 'https://apiz.ebay.com' // Finances API lives on apiz
-const PACKAGING = { shoes: 2.75, clothing: null } // clothing: no poly mailers costed yet
+const PACKAGING = { shoes: 2.75, clothing: 0.13 } // clothing: KKBESTPACK 12x15.5 poly mailers, $13.20/100 (Dec 17, 2026)
 
 const ROOT     = path.join(__dirname, '..')
 const LOG_FILE = path.join(ROOT, 'logs', 'ebay-sync-orders.log')
